@@ -121,10 +121,17 @@ as_user 'npm install -g some-agent && mise reshim'
 Pin versions with `NAME@VERSION`, in a recipe or with `--extra`:
 `extras = ["node@24.22.1", "codex@0.164.0", "uv@0.13.5"]`. The script gets
 it as `$VERSION`; extras whose installer has no version option (`ssh`,
-`podman`, `opencode`, `hermes`, `picoclaw`) refuse a pin rather than ignore
-it. Pinned extras give the same tools on every build; the image itself and
-its packages still move. When a dish must be identical for everyone, share
-the built base instead:
+`podman`, `hermes`, `picoclaw`) refuse a pin rather than ignore it. Pinned
+extras give the same tools on every build; the image itself and its
+packages still move.
+
+Without a pin you get the latest version at the time of the install (`node`:
+the latest LTS). A base keeps what it was built with: update it with
+`petribox build NAME --resume`, or one dish by adding the extra again
+(`petribox add DISH codex`). `mise` is the exception: once installed, it only
+changes when you give a version.
+
+When a dish must be identical for everyone, share the built base instead:
 
 ```bash
 incus publish pb-webshop/clean --alias webshop-2026-10   # you
@@ -135,8 +142,8 @@ incus image import ./webshop.tar.gz --alias webshop      # them; recipe: image =
 The `ssh` extra authorises your `~/.ssh/id_ed25519.pub` (or ecdsa, rsa) for
 the dish user, and `new` then prints the `ssh user@ip` line. The agent
 extras (`claude-code`, `codex`, `opencode`, `pi`, `openclaw`, `hermes`,
-`picoclaw`) run each project's own installer; `codex` is tested, the others
-are not.
+`picoclaw`) run each project's own installer. All but `hermes` are tested to
+install and start on Debian 13; setting them up is not.
 
 Built-in recipes: `rocky`, `debian`, `arch`, `kali` (VM, from Kali's own
 QEMU image; see [Kali](#kali-as-a-vm)), `kali-container`, `omarchy`

@@ -88,3 +88,12 @@ def test_extras_that_cannot_be_pinned_say_so():
         recipes.resolve_extras(["ssh@9.9"])
     with pytest.raises(recipes.RecipeError, match="pinned twice"):
         recipes.resolve_extras(["node@22", "node@24"])
+
+
+def test_adding_an_extra_again_updates_it():
+    """An "already installed? skip" check would also ignore a pin. mise, which
+    other extras need, keeps what is there, but only without a pin."""
+    extras = recipes.all_extras()
+    for name in ("claude-code", "opencode", "uv"):
+        assert "command -v" not in extras[name].path.read_text(), name
+    assert "[ -z '$VERSION' ] && command -v mise" in extras["mise"].path.read_text()
