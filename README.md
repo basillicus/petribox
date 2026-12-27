@@ -21,8 +21,9 @@ a *dish*. Experiment in it, break it, throw it away. Then grow another.
   [Incus](https://linuxcontainers.org/incus/) machines, so everything Incus
   can do still works.
 
-If you just need to package and run one app, Podman or Docker is simpler.
-petribox is for when you want a whole Linux system to play in.
+Already use Incus? petribox takes care of the setup you'd otherwise repeat for
+every machine: your user, your tools, your dotfiles and your keys. For
+everything else, keep using `incus` as you always have.
 
 ## Get started
 
