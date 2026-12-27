@@ -14,7 +14,7 @@ from rich.markup import escape
 from rich.panel import Panel
 from rich.prompt import Confirm, IntPrompt, Prompt
 
-from . import incus, recipes, secrets, ui
+from . import incus, proxy, recipes, secrets, ui
 
 console = ui.console
 
@@ -88,6 +88,13 @@ def ask(args) -> bool:
         ui.warn(f"unknown: {', '.join(unknown)}")
 
     section("4. Secrets")
+    via = proxy.load()
+    if via and via.enabled:
+        args.no_proxy = not Confirm.ask(f"Use {escape(via.url)} through the key proxy "
+                                        "(the key stays out of the dish)?", default=True)
+    else:
+        ui.info("Agents can read the keys you hand in here. To keep a model key out of the dish, "
+                + ("turn the key proxy on: petribox proxy on" if via else "see: petribox proxy"))
     known = sorted(secrets.configured_sources())
     if known:
         ui.info(f"From your config: {', '.join(known)}. Others are asked for, hidden.")
@@ -157,4 +164,5 @@ def command_line(args) -> str:
     for path in args.share:
         cmd += ["--share", path]
     cmd += ["--no-dotfiles"] if args.no_dotfiles else []
+    cmd += ["--no-proxy"] if args.no_proxy else []
     return shlex.join(cmd)

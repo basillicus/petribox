@@ -9,15 +9,17 @@ import os
 import platform
 import re
 import shlex
+import shutil
+import subprocess
 import sys
 import tarfile
 import tempfile
 import time
 from pathlib import Path
 
-from rich.prompt import Confirm
+from rich.prompt import Confirm, Prompt
 
-from . import __version__, bootstrap, export, hints, incus, recipes, secrets, ui, wizard
+from . import __version__, bootstrap, export, hints, incus, proxy, recipes, secrets, ui, wizard
 from .ui import fail
 
 USER_KEY = "user.petribox.user"  # set on the base, so every copy carries it
@@ -207,6 +209,10 @@ def cmd_new(args) -> None:
     # Resolve secrets before anything is created, so a prompt or a failing
     # command costs nothing.
     env = {key: secrets.resolve(key) for key in args.secret or []}
+    via = None if args.no_proxy else proxy.ensure_running()
+    if via and set(env) & set(proxy.dish_env(via)):
+        ui.warn("You handed in a key for the same API, so this dish does not use the proxy")
+        via = None
 
     if r and not incus.has_snapshot(r.base, "clean"):
         ui.info(f"Recipe '{r.name}' has no base yet; building it once (a few minutes).")
@@ -238,6 +244,10 @@ def cmd_new(args) -> None:
     if env:
         secrets.write_env(args.name, user, env)
         ui.ok(f"Secrets: {', '.join(sorted(env))}")
+        if any(k.endswith("_API_KEY") for k in env) and not proxy.load():
+            ui.info("Agents in the dish can read these. To keep a model key out of it: petribox proxy")
+    if via:
+        connect_proxy(args.name, user, via, env)
     repo = (secrets.user_config().get("dotfiles") or {}).get("repo")
     if repo and not args.no_dotfiles:
         apply_dotfiles(args.name, user, repo)
@@ -252,6 +262,17 @@ def cmd_new(args) -> None:
         ssh_hint(args.name, user)
     ui.hint("Share", f"petribox mount {args.name} ./dir")
     ui.hint("Delete", f"petribox delete {args.name}")
+
+
+def connect_proxy(name: str, user: str, s: proxy.Settings, env: dict[str, str]) -> None:
+    """Point a dish at the proxy, keeping the other secrets in `env`."""
+    secrets.write_env(name, user, {**env, **proxy.dish_env(s)})
+    if proxy.reachable_from(name, s):
+        ui.ok(f"{name} is connected to the key proxy; the real key stays on this computer")
+    else:
+        net = proxy.bridge()
+        ui.warn(f"{name} cannot reach the key proxy, probably because of this computer's firewall. "
+                f"With ufw: sudo ufw allow from {net.network} to {net.ip} port {s.port} proto tcp")
 
 
 def ssh_hint(name: str, user: str) -> None:
@@ -469,6 +490,7 @@ def cmd_start(args) -> None:
         ui.info(f"incus start {name}")
         incus.run("start", name)
         ui.ok(f"{name} started")
+    keep_proxy_running()
 
 
 def cmd_stop(args) -> None:
@@ -508,8 +530,18 @@ def cmd_delete(args) -> None:
             ui.info(f"The next petribox new --from {name.removeprefix(recipes.BASE_PREFIX)} builds it again.")
 
 
+def keep_proxy_running() -> None:
+    """Bring the proxy back after a reboot; a problem with it is no reason
+    to keep someone out of a dish."""
+    try:
+        proxy.ensure_running()
+    except (proxy.ProxyError, secrets.SecretError, incus.IncusError) as exc:
+        ui.warn(f"The key proxy is not running: {exc}")
+
+
 def cmd_shell(args) -> None:
     user = dish_user(args.name)
+    keep_proxy_running()
     argv = ["incus", "exec", args.name, "--", "su", "-", user]
     if args.command:
         argv += ["-c", " ".join(args.command)]  # like ssh: words joined, the shell parses
@@ -532,6 +564,107 @@ def cmd_secret(args) -> None:
         env[key] = secrets.resolve(key)
     secrets.write_env(args.name, user, env)
     ui.ok(f"{args.name}: {', '.join(sorted(env)) or 'no secrets'}")
+
+
+PROXY_WHY = """\
+Normally a dish holds your API key, and an agent in it can read that key.
+With the proxy, the key stays on this computer: dishes send their model
+requests here, and the key is added on the way out.
+
+  Good for   agents you don't fully trust, many dishes sharing one key,
+             a private or company endpoint
+  Skip it    if your key is cheap to replace and has a spending limit,
+             or you log in to your agent with an account
+  Remember   dishes can still use the endpoint (and spend) while it is on;
+             it covers one model endpoint, not GitHub tokens and the like"""
+
+
+def cmd_proxy(args) -> None:
+    s = proxy.load()
+    if args.action == "setup":
+        s = proxy_setup(args)
+        proxy.start(s)
+        proxy.save(s)
+    elif not s:
+        ui.console.print("Key proxy: [yellow]not set up[/yellow] (optional)\n")
+        ui.console.print(PROXY_WHY + "\n", markup=False)
+        ui.hint("Set it up", "petribox proxy setup")
+        if args.action != "status":
+            sys.exit(1)
+        return
+    elif args.action == "on":
+        proxy.start(s)
+        s.enabled = True
+        proxy.save(s)
+    elif args.action == "off":
+        proxy.stop()
+        s.enabled = False
+        proxy.save(s)
+        ui.ok("Key proxy off. New dishes get only the keys you hand in with --secret.")
+        ui.info("Dishes already connected to it cannot reach their model until: petribox proxy on")
+        return
+    elif args.action == "connect":
+        if not args.names:
+            fail("which dish? petribox proxy connect NAME")
+        if not s.enabled:
+            fail("the key proxy is off; turn it on first: petribox proxy on")
+        proxy.ensure_running()
+        for name in args.names:
+            user = dish_user(name)
+            connect_proxy(name, user, s, secrets.read_env(name, user))
+        ui.info("Open a new shell in the dish to use it.")
+        return
+
+    running = proxy.is_running()
+    if s.enabled and running:
+        ui.ok("Key proxy on. New dishes are connected to it.")
+    elif s.enabled:
+        ui.warn("Key proxy on, but not running now. It starts with the next dish, or: petribox proxy on")
+    else:
+        ui.info("Key proxy off. Turn it on: petribox proxy on")
+    ui.hint("Endpoint", s.url)
+    for key, value in proxy.dish_env(s).items():
+        ui.hint(f"In a dish, {key}", value)
+    if s.api != "anthropic":
+        ui.info("Most agents also need that address in their own settings: "
+                "see docs/guide.md, 'Agent settings for the proxy'")
+    if s.enabled:
+        ui.hint("Connect a dish you already have", "petribox proxy connect NAME")
+        ui.hint("Turn it off", "petribox proxy off")
+
+
+def proxy_setup(args) -> proxy.Settings:
+    """From the flags, or from questions for what they leave out."""
+    old = proxy.load()
+    if not (args.url and args.key_cmd) and not sys.stdin.isatty():
+        fail("give --url and --key-cmd (or run on a terminal to be asked)")
+    if not args.url:
+        ui.console.print(PROXY_WHY + "\n", markup=False)
+    api = args.api or (old.api if old else "openai")
+    if not (args.url or args.api):
+        api = Prompt.ask("API style of your endpoint", choices=list(proxy.APIS), default=api)
+    url = args.url or Prompt.ask("Its address", default=old.url if old else None)
+    url = proxy.check_url(url or "", api)
+    header = args.header if args.header is not None else (old.header if old else "")
+    if not args.url and args.header is None:
+        header = Prompt.ask("Header the key goes in", default=header or proxy.APIS[api][0])
+    header = proxy.check_header(header, api)
+    key_cmd = args.key_cmd or ask_key_cmd(old)
+    secrets.run_source(key_cmd)  # a wrong command fails now
+    return proxy.Settings(url=url, key_cmd=key_cmd, api=api, header=header,
+                          port=args.port or (old.port if old else proxy.PORT))
+
+
+def ask_key_cmd(old: proxy.Settings | None) -> str:
+    lookup = ["service", "petribox-proxy"]
+    default = shlex.join(["secret-tool", "lookup", *lookup])
+    if not old and shutil.which("secret-tool"):
+        if Confirm.ask("Save the key in your desktop's password store now (secret-tool)?", default=True):
+            store = ["secret-tool", "store", "--label=petribox key proxy", *lookup]
+            if subprocess.run(store).returncode != 0:  # asks for the key itself, hidden
+                raise proxy.ProxyError("secret-tool could not save the key")
+            return default
+    return Prompt.ask("Command that prints the key", default=old.key_cmd if old else default)
 
 
 # ---------------------------------------------------------------------------
@@ -573,6 +706,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--disk", help="with --image: root disk size, e.g. 40GiB")
     p.add_argument("--user", help="with --image: the dish user (default: petri)")
     p.add_argument("--no-dotfiles", action="store_true", help="skip [dotfiles] from the config")
+    p.add_argument("--no-proxy", action="store_true", help="do not connect it to the key proxy")
     p.set_defaults(func=cmd_new)
 
     p = sub.add_parser("add", help="install extras into an existing dish")
@@ -629,6 +763,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("keys", nargs="*", metavar="KEY", help="set these (from config or a prompt)")
     p.add_argument("--unset", action="append", metavar="KEY")
     p.set_defaults(func=cmd_secret)
+
+    p = sub.add_parser("proxy", help="optional: keep your model API key out of the dishes")
+    p.add_argument("action", nargs="?", default="status", choices=["status", "setup", "on", "off", "connect"])
+    p.add_argument("names", nargs="*", metavar="NAME", help="with connect: dishes to connect")
+    opts = p.add_argument_group("setup (left out: asked)")
+    opts.add_argument("--url", help="the endpoint, e.g. https://llm.example.org/v1")
+    opts.add_argument("--key-cmd", metavar="CMD", help="command that prints the key, e.g. 'secret-tool lookup service llm'")
+    opts.add_argument("--api", choices=list(proxy.APIS), help="API style of the endpoint (default: openai)")
+    opts.add_argument("--header", metavar="NAME", help="header the key goes in, if your endpoint has its own, e.g. apikey")
+    opts.add_argument("--port", type=int, help=f"port on the dishes' network (default: {proxy.PORT})")
+    p.set_defaults(func=cmd_proxy)
     # `petribox CMD --help` shows the same line as `petribox --help`.
     for action in sub._choices_actions:
         sub.choices[action.dest].description = action.help
@@ -640,7 +785,8 @@ def main(argv: list[str] | None = None) -> None:
     hints.reset()
     try:
         args.func(args)
-    except (incus.IncusError, recipes.RecipeError, secrets.SecretError, export.ExportError) as exc:
+    except (incus.IncusError, recipes.RecipeError, secrets.SecretError, export.ExportError,
+            proxy.ProxyError) as exc:
         fail(str(exc))
     except KeyboardInterrupt:
         sys.exit(130)

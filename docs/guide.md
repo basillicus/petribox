@@ -8,6 +8,7 @@ images that need extra steps, and what to do when something fails.
 - [Kali](#kali-as-a-vm), [Omarchy](#omarchy-as-a-vm) and [images without an agent](#images-without-an-agent)
 - [Other platforms](#other-platforms)
 - [Secrets and dotfiles](#secrets-and-dotfiles)
+- [The key proxy](#the-key-proxy), and [LiteLLM](#litellm-for-budgets-and-several-providers) if you need more
 - [Everything else is Incus](#everything-else-is-incus)
 - [When something fails](#when-something-fails)
 - [Host setup notes](#host-setup-notes)
@@ -102,8 +103,8 @@ incus image import ./webshop.tar.gz --alias webshop      # them; recipe: image =
 The `ssh` extra authorises your `~/.ssh/id_ed25519.pub` (or ecdsa, rsa) for
 the dish user, and `new` then prints the `ssh user@ip` line. The agent
 extras (`claude-code`, `codex`, `opencode`, `pi`, `openclaw`, `hermes`,
-`picoclaw`) run each project's own installer. All but `hermes` are tested to
-install and start on Debian 13; setting them up is not.
+`picoclaw`) run each project's own installer. They are tested to install and
+start on Debian 13.
 
 Built-in recipes: `rocky`, `debian`, `arch`, `kali` (VM, from Kali's own
 QEMU image; see [Kali](#kali-as-a-vm)), `kali-container`, `omarchy`
@@ -212,10 +213,133 @@ it. Values never appear in host argv or in the instance config, so copies of
 the *base* and `incus config show` never contain them; an export of the dish
 itself does, because the file is on its disk.
 
-Think twice before handing a model API key to an agent at all: it can read
-and send anything you give it. A proxy on the host that adds the key (for
-example [LiteLLM](https://github.com/BerriAI/litellm) with a virtual key per
-dish) keeps the real key out of the dish.
+An agent can read and send anything you hand in this way. To keep a model key
+out of the dish, use the key proxy.
+
+## The key proxy
+
+Optional. The key stays on your computer; dishes get an address and a
+placeholder:
+
+```
+dish --(placeholder)--> Caddy on your computer --(real key)--> your endpoint
+```
+
+| Command | What it does |
+|---|---|
+| `petribox proxy` | Show whether it is on, and what dishes are given |
+| `petribox proxy setup` | Ask for the endpoint and the key, then turn it on. Without questions: `--url URL --key-cmd CMD [--api openai\|anthropic] [--header NAME] [--port N]` |
+| `petribox proxy on` / `off` | Turn it on or off. Run `on` after changing the key |
+| `petribox proxy connect NAME...` | Connect dishes you already have |
+| `petribox new ... --no-proxy` | Leave one new dish out |
+
+While it is on, `new` connects each dish by setting `OPENAI_BASE_URL` and
+`OPENAI_API_KEY` in it (`ANTHROPIC_...` with `--api anthropic`). If you hand in
+a key for the same API with `--secret`, that dish uses your key instead. After
+a reboot, the proxy starts again with the next `petribox new`, `start` or
+`shell`.
+
+Most endpoints read the key from the `Authorization` header. If yours has its
+own, such as `apikey`, give that name in the setup or with `--header apikey`.
+
+Setup offers to save the key with `secret-tool`. Any command that prints a key
+works too, such as `pass show llm`. petribox runs it each time the proxy starts
+and never writes the key to a file. Settings are in
+`~/.config/petribox/proxy.toml`.
+
+What it does and doesn't protect:
+
+- The proxy listens only on the dishes' network, and forwards only to your
+  endpoint and the paths under its address.
+- Every dish on that network can use the endpoint while the proxy is on, even
+  with `--no-proxy`. Set a spending limit at your provider if it has one.
+- It covers one model endpoint, not GitHub tokens or other secrets.
+
+If a dish cannot reach it, the usual reason is the firewall on your computer;
+petribox prints the `ufw` command to allow it.
+
+### Agent settings for the proxy
+
+Claude Code needs nothing more (with `--api anthropic`). The others want the
+address in their own settings. Run these **inside the dish**, with your model's
+name in place of `my-model`:
+
+**Hermes**
+
+```bash
+hermes config set model.provider custom
+hermes config set model.base_url "$OPENAI_BASE_URL"
+hermes config set model.default my-model
+```
+
+**Codex** (your endpoint must support OpenAI's Responses API)
+
+```bash
+mkdir -p ~/.codex && cat > ~/.codex/config.toml <<EOF
+model = "my-model"
+model_provider = "proxy"
+
+[model_providers.proxy]
+name = "Key proxy"
+base_url = "$OPENAI_BASE_URL"
+env_key = "OPENAI_API_KEY"
+EOF
+```
+
+**opencode** (then: `opencode -m proxy/my-model`)
+
+```bash
+mkdir -p ~/.config/opencode && cat > ~/.config/opencode/opencode.json <<EOF
+{ "provider": { "proxy": {
+    "npm": "@ai-sdk/openai-compatible", "name": "Key proxy",
+    "options": { "baseURL": "$OPENAI_BASE_URL", "apiKey": "unused" },
+    "models": { "my-model": {} } } } }
+EOF
+```
+
+**Pi** (then: `pi --provider proxy --model my-model`)
+
+```bash
+mkdir -p ~/.pi/agent && cat > ~/.pi/agent/models.json <<EOF
+{ "providers": { "proxy": {
+    "baseUrl": "$OPENAI_BASE_URL", "api": "openai-completions",
+    "apiKey": "unused", "models": [ { "id": "my-model" } ] } } }
+EOF
+```
+
+These replace the agent's settings file, so in a dish where you already changed
+it, add the lines by hand.
+
+### LiteLLM, for budgets and several providers
+
+petribox's proxy does one thing: it adds a key.
+[LiteLLM](https://docs.litellm.ai/docs/simple_proxy) is a separate tool you can
+run instead if you want spending limits or usage per dish, several providers
+behind one address, or translation between API styles. It is more to look
+after, and per-dish keys and budgets need a PostgreSQL database.
+
+```yaml
+# litellm.yaml
+model_list:
+  - model_name: my-model
+    litellm_params:
+      model: openai/my-model
+      api_base: https://llm.example.org/v1
+      api_key: os.environ/LLM_API_KEY
+```
+
+```bash
+export LLM_API_KEY=$(secret-tool lookup service llm)
+export LITELLM_MASTER_KEY=sk-choose-your-own
+uvx --from 'litellm[proxy]' litellm --config litellm.yaml --port 4000 \
+  --host "$(incus network get incusbr0 ipv4.address | cut -d/ -f1)"
+```
+
+Then give a dish the address (`http://` + that host + `:4000/v1`) and a key:
+`petribox secret lab OPENAI_BASE_URL OPENAI_API_KEY`. The master key works for a
+first try, but it also controls LiteLLM, so give dishes
+[their own keys](https://docs.litellm.ai/docs/proxy/virtual_keys). The agent
+settings above apply here too, with LiteLLM's key in place of `unused`.
 
 ## Everything else is Incus
 

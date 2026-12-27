@@ -21,7 +21,9 @@ class FakeIncus:
 
 
 @pytest.fixture
-def fake(monkeypatch):
+def fake(monkeypatch, tmp_path):
+    # Not the developer's own config: it may have dotfiles or the proxy on.
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
     f = FakeIncus()
     monkeypatch.setattr(incus, "run", f.run)
     monkeypatch.setattr(incus, "exists", lambda n: n in f.existing)

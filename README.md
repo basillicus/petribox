@@ -144,8 +144,32 @@ petribox secret lab OPENROUTER_API_KEY
 
 petribox asks for the value, or
 [fetches it from your password manager](docs/guide.md#secrets-and-dotfiles).
-Anything running in the dish can read it, agents included, so prefer keys with
-a spending limit that you can easily revoke.
+It's simple, and fine for a key with a spending limit that you can easily
+replace. Just remember that anything running in the dish can read it, agents
+included.
+
+### Keep your key out of the dish
+
+An agent can't leak a key it never had. Turn on the **key proxy** and your
+model API key stays on your computer: dishes send their requests through it,
+and the key is added on the way out.
+
+```bash
+petribox proxy setup     # asks for your endpoint and key, once
+petribox proxy off       # changed your mind? "on" brings it back
+```
+
+| Turn it on if... | Skip it if... |
+|---|---|
+| you run agents you don't fully trust | your key has a low limit and is easy to replace |
+| you make many dishes and have one key | you log in to your agent with an account |
+| your endpoint is private or belongs to your company | you only need keys for other things, like GitHub |
+
+While it's on, dishes can still *use* your model, and spend, but they can't
+take the key with them. It needs [Caddy](https://caddyserver.com/docs/install),
+a small web server that petribox runs for you. Claude Code works with it right
+away; other agents need
+[one small setting](docs/guide.md#agent-settings-for-the-proxy).
 
 ## Good to know
 
