@@ -58,7 +58,9 @@ petribox new helper --from debian --extra claude-code --share ./my-project
 ```
 
 Changes in a shared folder are real changes to your files, so commit your
-work first.
+work first. For notes or documents the agent should only read, add `:ro`:
+`--share ./notes:ro`. For anything on GitHub, see
+[how to give it access safely](docs/guide.md#working-with-github).
 
 **Try something you don't quite trust.** This dish deletes itself when it stops:
 
@@ -124,6 +126,7 @@ In your own recipe, add `vm = false`.
 | Open one | `petribox shell lab` |
 | Add a tool, or update it | `petribox add lab codex` |
 | Share a folder | `petribox mount lab ./my-project` |
+| Share one it can read but not change | `petribox mount lab ./notes --read-only` |
 | Stop it, start it again | `petribox stop lab`, `petribox start lab` |
 | Delete it | `petribox delete lab` |
 | See which systems and tools are available | `petribox recipes`, `petribox extras` |

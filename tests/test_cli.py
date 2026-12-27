@@ -286,3 +286,10 @@ def test_isolated_screen_never_takes_a_display_in_use(monkeypatch):
     monkeypatch.setattr(screen.os.path, "lexists", lambda p: str(p) in used)
     monkeypatch.setattr(screen.Path, "read_text", lambda self: "1: 2 @/tmp/.X11-unix/X52\n")
     assert all(screen.free_display() >= 53 for _ in range(2000))
+
+
+def test_share_spec(tmp_path):
+    (tmp_path / "odd:ro").mkdir()
+    assert cli.parse_share(str(tmp_path)) == (tmp_path, False)
+    assert cli.parse_share(f"{tmp_path}:ro") == (tmp_path, True)
+    assert cli.parse_share(f"{tmp_path}/odd:ro") == (tmp_path / "odd:ro", False)

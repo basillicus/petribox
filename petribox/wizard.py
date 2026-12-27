@@ -115,7 +115,8 @@ def ask(args) -> bool:
         if not Path(path).expanduser().is_dir():
             ui.warn(f"not a directory: {path}")
             continue
-        args.share.append(path)
+        writable = Confirm.ask("May the dish change the files in it?", default=True)
+        args.share.append(path if writable else f"{path}:ro")
 
     if args.image:
         offer_to_save(args)

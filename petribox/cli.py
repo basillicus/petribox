@@ -198,8 +198,8 @@ def cmd_new(args) -> None:
     hints.context(instance=args.name, recipe=args.recipe or "", phase="create")
     if incus.exists(args.name):
         fail(f"'{args.name}' already exists")
-    shares = [Path(d).expanduser().resolve() for d in args.share or []]
-    for d in shares:
+    shares = [parse_share(spec) for spec in args.share or []]
+    for d, _ in shares:
         if not d.is_dir():
             fail(f"no such directory: {d}")
     r = recipes.find(args.recipe) if args.recipe else None
@@ -251,8 +251,8 @@ def cmd_new(args) -> None:
     repo = (secrets.user_config().get("dotfiles") or {}).get("repo")
     if repo and not args.no_dotfiles:
         apply_dotfiles(args.name, user, repo)
-    for d in shares:
-        mount_dir(args.name, user, d)
+    for d, read_only in shares:
+        mount_dir(args.name, user, d, read_only=read_only)
 
     ui.ok(f"Dish '{args.name}' is ready")
     if args.ephemeral:
@@ -408,21 +408,30 @@ def resources(inst: dict) -> tuple[str, str, str]:
     return cpus, cell(mem_used, mem_limit), cell(max(disk_used, 0), disk_limit)
 
 
+def parse_share(spec: str) -> tuple[Path, bool]:
+    """`DIR` or `DIR:ro` (read-only) -> the directory, and whether it is read-only."""
+    read_only = spec.endswith(":ro") and not Path(spec).expanduser().is_dir()
+    return Path(spec.removesuffix(":ro") if read_only else spec).expanduser().resolve(), read_only
+
+
 def cmd_mount(args) -> None:
     src = Path(args.source).expanduser().resolve()
     if not src.is_dir():
         fail(f"no such directory: {src}")
-    mount_dir(args.name, dish_user(args.name), src, args.dest, args.device)
+    mount_dir(args.name, dish_user(args.name), src, args.dest, args.device, args.read_only)
 
 
 def mount_dir(name: str, user: str, src: Path, dest: str | None = None,
-              device: str | None = None) -> None:
-    """Share a host directory into a dish (an Incus disk device)."""
+              device: str | None = None, read_only: bool = False) -> None:
+    """Share a host directory into a dish (an Incus disk device). Read-only is
+    enforced on the host: root in the dish cannot undo it."""
     if not dest:
         home = incus.run("exec", name, "--", "getent", "passwd", user).stdout.split(":")[5]
         dest = f"{home}/{src.name}"
     device = device or re.sub(r"[^A-Za-z0-9-]", "-", src.name).strip("-") or "share"
     disk = ["config", "device", "add", name, device, "disk", f"source={src}", f"path={dest}"]
+    if read_only:
+        disk.append("readonly=true")
     if json.loads(incus.run("query", f"/1.0/instances/{name}").stdout).get("type") == "container":
         disk.append("shift=true")  # map host ownership onto the container's users
     incus.run(*disk)
@@ -434,7 +443,7 @@ def mount_dir(name: str, user: str, src: Path, dest: str | None = None,
             time.sleep(1)
         else:
             ui.warn(f"{dest} is not mounted yet; it will be after a restart")
-    ui.ok(f"{src} -> {name}:{dest}")
+    ui.ok(f"{src} -> {name}:{dest}" + (" (read-only)" if read_only else ""))
     ui.hint("Unmount", f"incus config device remove {name} {device}")
 
 
@@ -623,7 +632,8 @@ requests here, and the key is added on the way out.
   Skip it    if your key is cheap to replace and has a spending limit,
              or you log in to your agent with an account
   Remember   dishes can still use the endpoint (and spend) while it is on;
-             it covers one model endpoint, not GitHub tokens and the like"""
+             it covers one model endpoint, not GitHub access: for that, see
+             'Working with GitHub' in docs/guide.md"""
 
 
 def cmd_proxy(args) -> None:
@@ -746,7 +756,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--container", action="store_true", help="with --image: a container, not a VM")
     p.add_argument("--ephemeral", action="store_true", help="delete the dish when it stops")
     p.add_argument("--secret", action="append", metavar="KEY", help="hand in a secret (repeatable)")
-    p.add_argument("--share", action="append", metavar="DIR", help="mount a host folder (repeatable)")
+    p.add_argument("--share", action="append", metavar="DIR[:ro]",
+                   help="mount a host folder; :ro = the dish cannot change it (repeatable)")
     p.add_argument("--extra", action="append", metavar="NAME", help="install an extra (repeatable; see `petribox extras`)")
     p.add_argument("--cpus", type=int, help="CPU limit (default: the recipe's)")
     p.add_argument("--memory", help="memory limit, e.g. 8GiB (default: the recipe's)")
@@ -785,6 +796,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("source", help="host directory")
     p.add_argument("dest", nargs="?", help="path in the dish (default: ~user/<dir name>)")
     p.add_argument("--device", help="Incus device name (default: from the dir name)")
+    p.add_argument("--read-only", action="store_true", help="the dish can read it but not change it")
     p.set_defaults(func=cmd_mount)
 
     p = sub.add_parser("export-recipe", help="write a recipe as a Vagrantfile or a Lima template")

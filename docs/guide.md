@@ -8,6 +8,7 @@ images that need extra steps, and what to do when something fails.
 - [Kali](#kali-as-a-vm), [Omarchy](#omarchy-as-a-vm) and [images without an agent](#images-without-an-agent)
 - [Other platforms](#other-platforms)
 - [Secrets and dotfiles](#secrets-and-dotfiles)
+- [Working with GitHub](#working-with-github)
 - [Graphical apps](#graphical-apps)
 - [The key proxy](#the-key-proxy), and [LiteLLM](#litellm-for-budgets-and-several-providers) if you need more
 - [Everything else is Incus](#everything-else-is-incus)
@@ -25,13 +26,13 @@ images that need extra steps, and what to do when something fails.
 | `petribox import-image DISK.qcow2 ALIAS [--description D]` | Turn a VM disk image into a local Incus image a recipe can use as `image = "ALIAS"` (see [Kali](#kali-as-a-vm)) |
 | `petribox build RECIPE [--rebuild\|--resume] [--timeout S]` | Create `pb-RECIPE` from the image, run `_common.sh` + extras + `provision.sh` as root, stop it, snapshot `clean`. `--resume` runs the script again on the existing base (after a recipe change), `--rebuild` starts over; `--timeout` is how long to wait for the guest agent (default 300 s) |
 | `petribox new` | Ask: recipe or image, resources, extras, secrets, dotfiles, shared folders; print the equivalent command; offer to save an image setup as a recipe |
-| `petribox new NAME --from RECIPE [--ephemeral] [--extra X]... [--secret KEY]... [--share DIR]... [--cpus N] [--memory 8GiB] [--no-dotfiles]` | `incus copy pb-RECIPE/clean NAME` (building the base first if needed), start, install extras, hand in secrets, apply dotfiles, mount folders |
+| `petribox new NAME --from RECIPE [--ephemeral] [--extra X]... [--secret KEY]... [--share DIR[:ro]]... [--cpus N] [--memory 8GiB] [--no-dotfiles]` | `incus copy pb-RECIPE/clean NAME` (building the base first if needed), start, install extras, hand in secrets, apply dotfiles, mount folders |
 | `petribox new NAME --image IMAGE [--container] [--disk 40GiB] [--user U] ...` | No recipe: launch the image and set up the user on the spot (slower per dish; use a recipe for anything you repeat) |
 | `petribox add NAME EXTRA...` | Install extras into an existing dish (only that dish; for every future one, add them to the recipe and `build --resume`) |
 | `petribox start NAME...` / `stop NAME... [--force]` / `delete NAME... [--yes]` | Wrappers that print the `incus` command they run: `incus start`; `incus stop --timeout 60`, then `--force` if the guest ignores it (an ephemeral dish is then deleted); `incus delete --force`, after a question |
 | `petribox list [--bases]` | Your dishes with recipe, state, IPv4, CPUs, and memory and disk as used / limit (`--bases` adds the `pb-*` bases). Live view: `incus top` |
 | `petribox shell NAME [--gui\|--isolated] [CMD...]` | Login shell (or one command) as the dish user; with `--gui`, its graphical apps open on your screen, with `--isolated` in a separate window (see [Graphical apps](#graphical-apps)) |
-| `petribox mount NAME DIR [DEST] [--device D]` | Share a host directory, by default at `~user/<dir name>` (device name from the dir name unless `--device`); remove with `incus config device remove NAME <device>` |
+| `petribox mount NAME DIR [DEST] [--read-only] [--device D]` | Share a host directory, by default at `~user/<dir name>` (device name from the dir name unless `--device`); remove with `incus config device remove NAME <device>` |
 | `petribox secret NAME` / `NAME KEY...` / `NAME --unset KEY` | List (masked), set or remove a dish's secrets |
 
 ## Recipes
@@ -216,6 +217,58 @@ itself does, because the file is on its disk.
 
 An agent can read and send anything you hand in this way. To keep a model key
 out of the dish, use the key proxy.
+
+## Working with GitHub
+
+Often a dish needs your files, not access to your account:
+
+| The dish needs to... | Give it |
+|---|---|
+| Read notes or a knowledge base | `--share ./notes:ro`: it can't change them, not even as root |
+| Work on a project, with an agent you trust | `--share ./project`, then review and push from your computer |
+| Work on a project, with an agent you don't trust | Its own copy (below) |
+| Push or open pull requests itself | A token for that one repository (below) |
+
+Never give a dish your own GitHub login, your SSH key or your forwarded SSH
+agent: they open everything you have access to.
+
+### Its own copy of a project
+
+A shared git folder has a catch: a program in the dish can add a git hook or
+setting that runs **on your computer** the next time you use git there. With its
+own copy, only commits come back, and you look at them first. The dish needs the
+`ssh` extra; run this in your project:
+
+```bash
+petribox shell lab 'git init -q project'
+git push petri@DISH-IP:project HEAD:refs/heads/start
+petribox shell lab 'cd project && git switch -q -c agent start'
+```
+
+Let the agent commit its work to that `agent` branch, then:
+
+```bash
+git fetch petri@DISH-IP:project agent
+git diff HEAD...FETCH_HEAD        # review, before you run any of it
+git merge FETCH_HEAD
+```
+
+### A token for one repository
+
+1. Create a [fine-grained token](https://github.com/settings/personal-access-tokens)
+   for only that repository, with a short expiry. "Contents: read" is enough to
+   clone; pushing needs "read and write", and pull requests their own permission.
+2. Protect `main` on GitHub, so changes have to go through a pull request.
+3. Hand it to a dish with the `gh` extra:
+
+```bash
+petribox add lab gh
+petribox secret lab GH_TOKEN
+```
+
+In a new shell, `gh` and `git` over `https://github.com/...` both use it. An
+agent can read this token, which is why it should open one repository and expire
+soon. GitLab has project access tokens for the same purpose.
 
 ## Graphical apps
 
