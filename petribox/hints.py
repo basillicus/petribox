@@ -35,7 +35,7 @@ KNOWN = [
      "echo 'root:1000000:1000000000' | sudo tee -a /etc/subuid /etc/subgid "
      "&& sudo systemctl restart incus"),
     (r"no agent after|has no Incus agent",
-     "The image has no Incus agent, or it did not start. See the README, "
+     "The image has no Incus agent, or it did not start. See docs/guide.md, "
      "'Images without an agent', then: petribox build {recipe} --resume"),
     (r"no network/DNS|Temporary failure resolving|Could not resolve host",
      "The instance has no network. Check that it got an IPv4 (incus list); "

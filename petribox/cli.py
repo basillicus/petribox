@@ -1,4 +1,4 @@
-"""petribox command line. Everything not here is plain `incus` (see README)."""
+"""petribox command line. Everything not here is plain `incus` (see docs/guide.md)."""
 
 from __future__ import annotations
 
@@ -121,7 +121,7 @@ def provision_and_snapshot(r: recipes.Recipe, timeout: float) -> None:
             incus.wait_for_agent(r.base, timeout=timeout)
     except incus.IncusError:
         fail(f"{r.base} is running but has no Incus agent. Install it inside the instance "
-             f"(see README, 'Images without an agent'), then: petribox build {r.name} --resume")
+             f"(see docs/guide.md, 'Images without an agent'), then: petribox build {r.name} --resume")
 
     ui.step(f"{r.base}: provisioning")
     hints.context(phase="provision")
