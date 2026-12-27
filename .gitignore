@@ -15,8 +15,6 @@ NOTEs
 .trash/
 .qwen/
 
-# Petribox runtime state
-
 # Logs
 *.log
 
@@ -39,5 +37,8 @@ build/
 dist/
 .pytest_cache/
 
-# Per-user dish configs (may hold API keys); examples/ has neutral ones
+# Old per-user dish configs (may hold API keys)
+/*-config.yaml
+
+# Per-user editor settings
 .claude/settings.local.json
