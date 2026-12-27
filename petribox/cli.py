@@ -19,7 +19,7 @@ from pathlib import Path
 
 from rich.prompt import Confirm, Prompt
 
-from . import __version__, bootstrap, export, hints, incus, proxy, recipes, secrets, ui, wizard
+from . import __version__, bootstrap, export, hints, incus, proxy, recipes, screen, secrets, ui, wizard
 from .ui import fail
 
 USER_KEY = "user.petribox.user"  # set on the base, so every copy carries it
@@ -541,11 +541,58 @@ def keep_proxy_running() -> None:
 
 def cmd_shell(args) -> None:
     user = dish_user(args.name)
+    # Everything after NAME is the command, so `shell NAME --gui` lands there.
+    while args.command[:1] in (["--gui"], ["--isolated"]):
+        setattr(args, args.command.pop(0)[2:], True)
+    if args.gui or args.isolated:
+        gui_shell(args.name, user, args.command, args.isolated)
+        return
     keep_proxy_running()
     argv = ["incus", "exec", args.name, "--", "su", "-", user]
     if args.command:
         argv += ["-c", " ".join(args.command)]  # like ssh: words joined, the shell parses
     os.execvp("incus", argv)
+
+
+GUI_READY = ("command -v xauth >/dev/null && $(command -v sshd || echo /usr/sbin/sshd) -T 2>/dev/null "
+             "| grep -qix 'x11forwarding yes' && grep -qxF \"$1\" \"$(getent passwd \"$2\" | cut -d: -f6)/.ssh/authorized_keys\"")
+
+
+def gui_shell(name: str, user: str, command: list[str], isolated: bool = False) -> None:
+    """A shell whose graphical apps open on this screen: X11 over SSH, as
+    `incus exec` has no way to carry a display."""
+    if not os.environ.get("DISPLAY"):
+        fail("no screen to show windows on: run this in a terminal on your desktop "
+             "(on Wayland it also needs Xwayland)")
+    key = host_ssh_key()
+    if not key:
+        fail("--gui connects over SSH, and you have no SSH key yet. Make one: ssh-keygen -t ed25519")
+    keep_proxy_running()
+    if incus.run("exec", name, "--", "sh", "-c", GUI_READY, "sh", key, user, check=False).returncode != 0:
+        ui.step(f"{name}: setting up graphical apps (once)")
+        hints.context(instance=name, phase="provision")
+        run_script(name, user, recipes.provision_script(["gui"]))
+    addr = ipv4(json.loads(incus.run("query", f"/1.0/instances/{name}/state").stdout))
+    if not addr:
+        fail(f"{name} has no IPv4 address yet; try again in a moment")
+    # The dish's identity comes from Incus, so there is nothing to confirm, and
+    # a new dish on an old address is no surprise.
+    host_keys = incus.run("exec", name, "--", "sh", "-c", "cat /etc/ssh/ssh_host_*_key.pub").stdout
+    known = proxy.run_dir() / f"known_hosts-{name}"
+    known.write_text("".join(f"petribox-{name} {line}\n" for line in host_keys.splitlines()))
+    argv = ["ssh", "-Y", "-o", f"HostKeyAlias=petribox-{name}", "-o", f"UserKnownHostsFile={known}",
+            "-o", "StrictHostKeyChecking=yes", "-o", "LogLevel=ERROR", f"{user}@{addr}"]
+    if command:
+        argv.append(f"bash -lc {shlex.quote(' '.join(command))}")
+    if isolated:
+        with screen.isolated(f"petribox: {name}") as env:
+            ui.info("Graphical apps open in a separate window, and cannot see your other ones. "
+                    "It closes when you leave the dish.")
+            code = subprocess.run(argv, env=env).returncode
+        sys.exit(code)
+    ui.info("Graphical apps open on your screen. They can also see and control your other X11 windows; "
+            "for a dish you don't trust, add --isolated.")
+    os.execvp("ssh", argv)
 
 
 def cmd_secret(args) -> None:
@@ -755,6 +802,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("shell", help="login shell (or one command) as the dish user")
     p.add_argument("name")
+    p.add_argument("--gui", action="store_true", help="show the dish's graphical apps on your screen")
+    p.add_argument("--isolated", action="store_true",
+                   help="like --gui, but in one separate window that cannot see your other ones")
     p.add_argument("command", nargs=argparse.REMAINDER)
     p.set_defaults(func=cmd_shell)
 
@@ -786,7 +836,7 @@ def main(argv: list[str] | None = None) -> None:
     try:
         args.func(args)
     except (incus.IncusError, recipes.RecipeError, secrets.SecretError, export.ExportError,
-            proxy.ProxyError) as exc:
+            proxy.ProxyError, screen.ScreenError) as exc:
         fail(str(exc))
     except KeyboardInterrupt:
         sys.exit(130)

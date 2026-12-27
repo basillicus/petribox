@@ -40,7 +40,7 @@ command -v apt-get >/dev/null && apt-get update -q
 # Arch: the image's keyring can be older than today's packagers' keys, and
 # installing without a full upgrade is unsupported. Refresh both, once.
 if command -v pacman >/dev/null && ! is_omarchy; then
-  [ -d /etc/pacman.d/gnupg ] || pacman-key --init
+  pacman-key --init   # some images have the keyring folder but no key of their own
   pacman-key --populate archlinux >/dev/null
   pacman -Sy --noconfirm --needed archlinux-keyring
   pacman -Su --noconfirm

@@ -8,6 +8,7 @@ images that need extra steps, and what to do when something fails.
 - [Kali](#kali-as-a-vm), [Omarchy](#omarchy-as-a-vm) and [images without an agent](#images-without-an-agent)
 - [Other platforms](#other-platforms)
 - [Secrets and dotfiles](#secrets-and-dotfiles)
+- [Graphical apps](#graphical-apps)
 - [The key proxy](#the-key-proxy), and [LiteLLM](#litellm-for-budgets-and-several-providers) if you need more
 - [Everything else is Incus](#everything-else-is-incus)
 - [When something fails](#when-something-fails)
@@ -29,7 +30,7 @@ images that need extra steps, and what to do when something fails.
 | `petribox add NAME EXTRA...` | Install extras into an existing dish (only that dish; for every future one, add them to the recipe and `build --resume`) |
 | `petribox start NAME...` / `stop NAME... [--force]` / `delete NAME... [--yes]` | Wrappers that print the `incus` command they run: `incus start`; `incus stop --timeout 60`, then `--force` if the guest ignores it (an ephemeral dish is then deleted); `incus delete --force`, after a question |
 | `petribox list [--bases]` | Your dishes with recipe, state, IPv4, CPUs, and memory and disk as used / limit (`--bases` adds the `pb-*` bases). Live view: `incus top` |
-| `petribox shell NAME [CMD...]` | Login shell (or one command) as the dish user |
+| `petribox shell NAME [--gui\|--isolated] [CMD...]` | Login shell (or one command) as the dish user; with `--gui`, its graphical apps open on your screen, with `--isolated` in a separate window (see [Graphical apps](#graphical-apps)) |
 | `petribox mount NAME DIR [DEST] [--device D]` | Share a host directory, by default at `~user/<dir name>` (device name from the dir name unless `--device`); remove with `incus config device remove NAME <device>` |
 | `petribox secret NAME` / `NAME KEY...` / `NAME --unset KEY` | List (masked), set or remove a dish's secrets |
 
@@ -215,6 +216,29 @@ itself does, because the file is on its disk.
 
 An agent can read and send anything you hand in this way. To keep a model key
 out of the dish, use the key proxy.
+
+## Graphical apps
+
+| You want | Use |
+|---|---|
+| One app's window among your own | `petribox shell lab --gui`, then start the app; or `petribox shell lab --gui APP` |
+| The same, without access to your other windows | `petribox shell lab --isolated` |
+| A web app that runs in the dish | `ssh -L 8080:127.0.0.1:8080 petri@DISH-IP`, then open `http://127.0.0.1:8080` |
+| The whole screen of a VM | `incus console lab --type=vga` (needs a desktop installed in the VM) |
+
+The first `--gui` installs what the dish needs, which is the `gui` extra. Put it
+in a recipe (`extras = ["gui"]`) to have it ready in every dish. It works for
+VMs and containers, from an X11 desktop or a Wayland one with Xwayland.
+
+**For a dish you don't trust, use `--isolated`.** `--gui` uses SSH's X11
+forwarding (`ssh -Y`), and X11 lets programs see and control each other's
+windows. While you are connected, that includes your other X11 windows, though
+not native Wayland ones. `--isolated` gives the dish a screen of its own, shown
+as one window, and its apps can't reach anything outside it. The price is
+comfort: apps in there have no title bars, so it suits one app at a time.
+
+`--isolated` needs Xephyr on your computer (package `xserver-xephyr` on Debian
+and Ubuntu, `xorg-server-xephyr` on Arch), or Xwayland on a Wayland desktop.
 
 ## The key proxy
 

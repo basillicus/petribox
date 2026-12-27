@@ -76,6 +76,19 @@ petribox new on-rocky --from rocky --share ./my-project
 petribox new on-arch --from arch --share ./my-project
 ```
 
+**Use its graphical apps on your own screen.** A plot, an editor, a whole
+desktop app: the window opens next to your others, while the app runs in the
+dish.
+
+```bash
+petribox shell lab --gui
+petribox shell lab --isolated    # for a dish you don't quite trust
+```
+
+With `--gui`, apps can also see and control some of your other windows. With
+`--isolated`, they're kept inside
+[one separate window](docs/guide.md#graphical-apps).
+
 **Take a risk, with a way back.** Save the dish before a big change, and
 return to that moment if it goes badly:
 

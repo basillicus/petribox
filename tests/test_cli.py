@@ -5,7 +5,7 @@ import types
 
 import pytest
 
-from petribox import cli, incus
+from petribox import cli, incus, screen
 
 
 class FakeIncus:
@@ -240,3 +240,49 @@ def test_resources_show_used_and_limit():
     assert cli.resources(inst) == ("2", "1.5 / 4", "5 / 20")
     inst["status"] = "Stopped"
     assert cli.resources(inst) == ("2", "4", "20")
+
+
+@pytest.mark.parametrize("argv", [["shell", "lab", "--gui", "plot", "a b"], ["shell", "--gui", "lab", "plot", "a b"]])
+def test_gui_shell_goes_over_ssh_with_the_dish_identity(fake, monkeypatch, tmp_path, argv):
+    monkeypatch.setenv("DISPLAY", ":9")
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
+    monkeypatch.setattr(cli, "host_ssh_key", lambda: "ssh-ed25519 AAAA me")
+
+    def run(*args, **kw):
+        fake.calls.append(args)
+        out = {"config": "petri", "query": json.dumps({"network": {"eth0": {"addresses": [
+            {"family": "inet", "address": "10.0.0.5"}]}}})}.get(args[0], "")
+        out = "ssh-ed25519 HOSTKEY\n" if "ssh_host_" in args[-1] else out
+        return types.SimpleNamespace(returncode=0, stdout=out, stderr="")
+
+    monkeypatch.setattr(incus, "run", run)
+    ran = []
+    monkeypatch.setattr(cli.os, "execvp", lambda prog, args: ran.append(args))
+    cli.main(argv)
+    (ssh,), known = ran, tmp_path / "petribox" / "known_hosts-lab"
+    assert ssh[:2] == ["ssh", "-Y"] and "petri@10.0.0.5" in ssh and "StrictHostKeyChecking=yes" in ssh
+    assert ssh[-1] == "bash -lc 'plot a b'"
+    assert known.read_text() == "petribox-lab ssh-ed25519 HOSTKEY\n"
+
+
+def test_gui_shell_needs_a_screen(fake, monkeypatch, capsys):
+    monkeypatch.delenv("DISPLAY", raising=False)
+    fake.config["user.petribox.user"] = "petri"
+    with pytest.raises(SystemExit):
+        cli.main(["shell", "lab", "--gui"])
+    assert "no screen" in capsys.readouterr().err
+
+
+def test_isolated_screen_says_what_to_install(monkeypatch):
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.setattr(screen.shutil, "which", lambda name: name if name == "xauth" else None)
+    with pytest.raises(screen.ScreenError, match="xserver-xephyr"):
+        with screen.isolated("lab"):
+            pass
+
+
+def test_isolated_screen_never_takes_a_display_in_use(monkeypatch):
+    used = {"/tmp/.X11-unix/X50", "/tmp/.X51-lock"}
+    monkeypatch.setattr(screen.os.path, "lexists", lambda p: str(p) in used)
+    monkeypatch.setattr(screen.Path, "read_text", lambda self: "1: 2 @/tmp/.X11-unix/X52\n")
+    assert all(screen.free_display() >= 53 for _ in range(2000))
