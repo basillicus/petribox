@@ -117,7 +117,7 @@ def test_mount_shifts_only_for_containers(fake, tmp_path, monkeypatch):
     cli.main(["mount", "lab", str(tmp_path / "my src")])
     add = next(c for c in fake.calls if c[:3] == ("config", "device", "add"))
     assert add[3:6] == ("lab", "my-src", "disk")
-    assert f"path=/home/petri/my src" in add and "shift=true" in add
+    assert "path=/home/petri/my src" in add and "shift=true" in add
 
 
 def test_new_from_image_sets_up_the_user(fake):
