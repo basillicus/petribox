@@ -153,7 +153,6 @@ def caddyfile(s: Settings, net: ipaddress.IPv4Interface, admin: Path) -> str:
     allowed = f"path {parts.path} {parts.path}/*" if parts.path else "path /*"
     return f"""{{
 	admin unix/{admin}
-	persist_config off
 	auto_https off
 }}
 http://:{s.port} {{
@@ -197,9 +196,11 @@ def start(s: Settings) -> None:
     config.write_text(caddyfile(s, net, folder / "caddy.sock"))
     # `caddy start` returns once it is serving. Its output goes to a file: the
     # background process keeps it open, so a pipe would never end.
+    # XDG_CONFIG_HOME: where Caddy autosaves its config; not over the user's own.
+    # (`persist_config off` would do, but Ubuntu 24.04's Caddy 2.6 lacks it.)
     with log.open("w") as out:
         proc = subprocess.run(["caddy", "start", "--config", str(config), "--adapter", "caddyfile"],
-                              env={**os.environ, KEY_ENV: key}, stdin=subprocess.DEVNULL,
+                              env={**os.environ, KEY_ENV: key, "XDG_CONFIG_HOME": str(folder)}, stdin=subprocess.DEVNULL,
                               stdout=out, stderr=out)
     if proc.returncode != 0:
         lines = log.read_text().strip().splitlines()
